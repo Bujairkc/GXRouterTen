@@ -1,0 +1,2 @@
+# No external dependencies — Python 3 standard library only.
+# Windows is required for the Wi-Fi scan (netsh).
