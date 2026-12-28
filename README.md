@@ -1,4 +1,4 @@
-# GX ONT Repeater Setup Tool
+# GX ONT/GX ONT EARTH Repeater Setup Tool
 
 Simple Python GUI And **APK** to put a compatible router (tested on GX ONT "EARTH-2022" firmware E2022-3.1.2A) into repeater / WISP (client-mode) mode using the router's own web administration interface.
 
