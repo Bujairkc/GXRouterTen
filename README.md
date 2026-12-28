@@ -29,15 +29,6 @@ Known CVE-fixed versions (CERT-In `CIVN-2026-0288`): GX Earth 2022 `E2022-3.1.5A
 
 The tool **does not work** on these versions and will say so: the patch is delivered entirely through the `formPing6` command injection that those firmwares fixed. Login and site survey still work (they use the normal web UI), but **Apply Repeater Patch** stops at the injection gate and reports that the firmware is not patchable. It will not pretend to succeed.
 
-## Firmware research notes
-
-- Downloaded and inspected Future One Group's GX EARTH-2022 firmware (`E2022-3.0.8-R`, 13,250,560 bytes): its `rootfs` MD5 (`8E6C4CADA4CB7DB786ADBAD3E7EA1993`) is identical to the already-extracted `rootfs.sqsh`, i.e. it is the old unpatched image, not a CVE-fixed one.
-- Checked FirmiqoLabs' firmware API (`/api/downloads/firmwares/`), the GX Group downloads API (`api.gxgroup.eu/api/downloads/getAll`, docs only) and Future One Group's page: none publish a CVE-fixed `E2022-3.1.5A` / `3.1.8AV` / `1.2ASL` image. No public mirror was found, so patched-firmware support could not be built or verified yet.
-- Read-only inspection of the live GX (`E2022-3.1.2A`):
-  - Official config backup (`POST /boaform/admin/formSaveConfig`, `save_cs=Backup...` plus `postSecurityFlag`) downloads `config.xml`. It contains the `WLAN1_MBSSIB_TBL` entries (SSID / wpaPSK / wlanMode / encrypt / cipher), so an official config restore can set the uplink entry on fixed firmware — but **no `a4_enable` key** exists anywhere in the config.
-  - No official web handler or config key writes `a4_enable`; the only reference in the firmware is inside `libmib.so`.
-  - `/admin/vermod.asp` returns 404 on live `3.1.2A`, so the engineering `formImportOMCIShell` upload handler (present in the older `3.0.8-R` rootfs, runs an uploaded file via `/bin/sh`) is not available there either.
-- Conclusion so far: on CVE-fixed firmware there is no known legitimate config surface for `a4_enable=0`; the remaining options are an official vendor/ISP fix or a different (not yet found) delivery mechanism.
 
 ## Requirements
 
