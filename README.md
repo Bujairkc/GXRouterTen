@@ -61,7 +61,9 @@ The tool **does not work** on these versions and will say so: the patch is deliv
 6. Click **Apply Repeater Patch** and confirm.
 7. You may lose Wi-Fi briefly. Reconnect if needed.
 8. Reboot the router to finalize the persistent fix.
+9. Wait 60 sec Then it will Show Connected With Internet
 
+**Sometimes it takes time to connect to internet
 ## Files
 
 - `repeater_tool.py` — the GUI program (single file, stdlib only).
