@@ -15,6 +15,14 @@ Simple Python GUI to put a compatible router (tested on GX ONT "EARTH-2022" firm
    - Commits settings to flash (`mib commit cs`).
 5. Your router's own Wi-Fi name/password (MBSSIB index 0) are left unchanged.
 
+![GX ONT Repeater Setup Tool](<HOME 1.png>)
+
+### Android Mobile App
+
+An Android APK is also available for applying the repeater patch directly from a mobile device.
+
+The mobile application provides an alternative to the Windows/Python GUI for patching compatible GX ONT routers.
+
 ## Patched (CVE-fixed) firmware
 
 Known CVE-fixed versions (CERT-In `CIVN-2026-0288`): GX Earth 2022 `E2022-3.1.5A`, `E2022-3.1.8AV`, `E2022-1.2ASL`; GX Earth 1010 `E1010-1.2ASL`.
@@ -45,7 +53,7 @@ The tool **does not work** on these versions and will say so: the patch is deliv
    python repeater_tool.py
    ```
 3. Fill in:
-   - **Router IP** — e.g. `192.168.1.250`
+   - **Router IP** — e.g. `192.168.0.1`
    - **Username / Password** — router admin credentials
    - **Your PC source IP** — auto-detected; the IP the router expects admin connections from
 4. Click **Scan Networks (Router)** to list nearby 2.4 GHz networks from the router itself.
@@ -56,9 +64,11 @@ The tool **does not work** on these versions and will say so: the patch is deliv
 
 ## Files
 
-- `repeater_tool.py` — the GUI program (single file, stdlib only)
+- `repeater_tool.py` — the GUI program (single file, stdlib only).
+- Android APK — mobile application for repeater patching.
 
 ## Warning
 
 This changes your router's network settings. You may be disconnected briefly. Have physical access to the router if something goes wrong.
-DO NOT run Apply on a router that is already working unless you intend to reconfigure it.
+
+**DO NOT** run Apply on a router that is already working unless you intend to reconfigure it.
