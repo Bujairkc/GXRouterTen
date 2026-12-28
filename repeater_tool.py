@@ -167,9 +167,46 @@ class RepeaterTool(tk.Tk):
         btn_state = ttk.Button(f3, text="Check current repeater state", command=self.check_state_threaded)
         btn_state.pack(side="left", padx=8, pady=6)
         ttk.Label(
-            f3, text="Reads a4_enable and uplink MBSSIB idx5 (safe, no changes).",
+            f3, text="Reads a4_enable, uplink MBSSIB idx5, DHCP mode (safe, no changes).",
             font=("TkDefaultFont", 8),
         ).pack(side="left", padx=8, pady=6)
+
+        # Status indicators shown in UI (not just log)
+        self.state_status = tk.StringVar(value="Status: not checked")
+        ttk.Label(f3, textvariable=self.state_status, font=("TkDefaultFont", 9, "bold")).pack(side="left", padx=8, pady=6)
+
+        self.state_a4 = tk.StringVar(value="a4_enable: --")
+        ttk.Label(f3, textvariable=self.state_a4, font=("TkDefaultFont", 8)).pack(side="left", padx=4, pady=2)
+
+        self.state_uplink = tk.StringVar(value="Uplink: --")
+        ttk.Label(f3, textvariable=self.state_uplink, font=("TkDefaultFont", 8)).pack(side="left", padx=4, pady=2)
+
+        self.state_dhcp = tk.StringVar(value="DHCP: --")
+        ttk.Label(f3, textvariable=self.state_dhcp, font=("TkDefaultFont", 8)).pack(side="left", padx=4, pady=2)
+
+        # Factory reset button on its own row (destructive - needs confirmation)
+        f3b = ttk.Frame(f3)
+        f3b.pack(fill="x", padx=8, pady=(4, 6))
+        btn_factory_reset = ttk.Button(f3b, text="Factory Reset Router", command=self.factory_reset_confirm)
+        btn_factory_reset.pack(side="left", padx=(0, 8))
+        ttk.Label(
+            f3b, text="(wipes all settings, reboots)",
+            font=("TkDefaultFont", 7),
+            foreground="red",
+        ).pack(side="left")
+
+        # Intent check / pre-flight button
+        f3c = ttk.Frame(f3)
+        f3c.pack(fill="x", padx=8, pady=(4, 6))
+        btn_intent = ttk.Button(f3c, text="Intent Check (Pre-Flight)", command=self.intent_check_threaded)
+        btn_intent.pack(side="left", padx=(0, 8))
+        ttk.Label(
+            f3c, text="checks if patch is needed and router is patchable",
+            font=("TkDefaultFont", 7),
+        ).pack(side="left")
+
+        self.intent_status = tk.StringVar(value="Intent: not checked")
+        ttk.Label(f3c, textvariable=self.intent_status, font=("TkDefaultFont", 9, "bold")).pack(side="left", padx=8, pady=2)
 
         # --- Action buttons ---
         f4 = ttk.Frame(self)
@@ -275,10 +312,140 @@ class RepeaterTool(tk.Tk):
         try:
             eng = RepeaterEngine(router_ip, user, password, src_ip, "", "", self.log)
             eng.login()
-            eng.check_state_readonly()
+            results = eng.check_state_readonly()
+            self.after(0, lambda res=results: self._update_state_ui(res))
             self.after(0, lambda: self.status.set("Read-only state checked"))
         except Exception as exc:
             self.after(0, lambda e=exc: self.log(f"State check error: {e}"))
+            self.after(0, lambda: self.state_status.set("Status: error"))
+
+    def _update_state_ui(self, r):
+        """Parse read-only results and show Fixed/Not Fixed in the UI labels."""
+        a4_raw = r.get("a4_enable", "")
+        uplink_ssid_raw = r.get("uplink_ssid", "")
+        uplink_mode_raw = r.get("uplink_mode", "")
+        local_ssid_raw = r.get("local_ssid", "")
+        dhcp_raw = r.get("dhcp_mode", "")
+
+        def last_val(text):
+            """Return the value after the last '=' if present, else stripped text."""
+            text = text.strip()
+            if "=" in text:
+                return text.split("=")[-1].strip()
+            return text
+
+        # a4_enable: OFF means "00  00  00  00" (4-address WDS disabled)
+        a4_val = last_val(a4_raw)
+        a4_off = ("00  00  00  00" in a4_raw) or (a4_val == "00  00  00  00")
+        self.state_a4.set(f"a4_enable: {'OFF' if a4_off else 'ON'}  ({a4_val})")
+
+        # Uplink: ON means wlanMode=1 and an SSID is set on idx5
+        uplink_mode_val = last_val(uplink_mode_raw)
+        uplink_ssid_val = last_val(uplink_ssid_raw)
+        uplink_on = (uplink_mode_val == "1") and bool(uplink_ssid_val) and uplink_ssid_val.lower() not in ("", "ssid")
+        self.state_uplink.set(f"Uplink: {'ON' if uplink_on else 'OFF'}  ({uplink_ssid_val or '--'})")
+
+        # DHCP: OFF means DHCP_MODE=0
+        dhcp_val = last_val(dhcp_raw)
+        dhcp_off = dhcp_val == "0"
+        self.state_dhcp.set(f"DHCP: {'OFF' if dhcp_off else 'ON'}  ({dhcp_val})")
+
+        # Overall: FIXED when a4 is OFF, uplink is ON, DHCP is OFF
+        fixed = a4_off and uplink_on and dhcp_off
+        self.state_status.set(f"Status: {'FIXED ✓' if fixed else 'NOT FIXED'}")
+        self.log(f"State summary: a4={'OFF' if a4_off else 'ON'}, uplink={'ON' if uplink_on else 'OFF'}, dhcp={'OFF' if dhcp_off else 'ON'} -> {'FIXED' if fixed else 'NOT FIXED'}")
+
+    # ------------------------------------------------------------------ intent check (pre-flight)
+    def intent_check_threaded(self):
+        threading.Thread(target=self._run_intent_check, daemon=True).start()
+
+    def _run_intent_check(self):
+        router_ip = self.ent_router_ip.get().strip()
+        user = self.ent_user.get().strip()
+        password = self.ent_pass.get().strip()
+        src_ip = self.ent_src_ip.get().strip()
+
+        if not all([router_ip, user, password, src_ip]):
+            self.after(0, lambda: messagebox.showerror(
+                "Missing info", "Fill Router IP, Username, Password, and Source IP first."))
+            return
+
+        try:
+            eng = RepeaterEngine(router_ip, user, password, src_ip, "", "", self.log)
+            eng.login()
+
+            # 1. Injection gate: is the router patchable at all?
+            patchable = eng.verify_injection()
+
+            # 2. Read current state
+            results = eng.check_state_readonly()
+
+            # 3. Parse state
+            def last_val(text):
+                text = text.strip()
+                if "=" in text:
+                    return text.split("=")[-1].strip()
+                return text
+
+            a4_raw = results.get("a4_enable", "")
+            uplink_ssid_raw = results.get("uplink_ssid", "")
+            uplink_mode_raw = results.get("uplink_mode", "")
+            dhcp_raw = results.get("dhcp_mode", "")
+
+            a4_val = last_val(a4_raw)
+            a4_off = ("00  00  00  00" in a4_raw) or (a4_val == "00  00  00  00")
+
+            uplink_mode_val = last_val(uplink_mode_raw)
+            uplink_ssid_val = last_val(uplink_ssid_raw)
+            uplink_on = (uplink_mode_val == "1") and bool(uplink_ssid_val) and uplink_ssid_val.lower() not in ("", "ssid")
+
+            dhcp_val = last_val(dhcp_raw)
+            dhcp_off = dhcp_val == "0"
+
+            fixed = a4_off and uplink_on and dhcp_off
+
+            # 4. Determine intent
+            if not patchable:
+                intent = "CANNOT APPLY - command injection blocked (CVE-fixed firmware)"
+                color_msg = intent
+            elif fixed:
+                intent = "ALREADY FIXED - no patch needed"
+            else:
+                missing = []
+                if not a4_off:
+                    missing.append("a4_enable still ON")
+                if not uplink_on:
+                    missing.append("uplink not configured")
+                if not dhcp_off:
+                    missing.append("DHCP server still ON")
+                intent = f"PATCH NEEDED - {', '.join(missing)}"
+
+            self.after(0, lambda: self.intent_status.set(f"Intent: {intent}"))
+            self.after(0, lambda: self.log(f"Intent check: injection={'OK' if patchable else 'BLOCKED'}, "
+                                           f"a4={'OFF' if a4_off else 'ON'}, "
+                                           f"uplink={'ON' if uplink_on else 'OFF'}, "
+                                           f"dhcp={'OFF' if dhcp_off else 'ON'} -> {intent}"))
+
+            if not patchable:
+                self.after(0, lambda: messagebox.showwarning(
+                    "Intent Check",
+                    f"Router is NOT patchable:\n{intent}\n\n"
+                    f"The repeater patch cannot be applied on this firmware."))
+            elif fixed:
+                self.after(0, lambda: messagebox.showinfo(
+                    "Intent Check",
+                    f"Router is already in the desired state:\n{intent}\n\n"
+                    f"No patch is needed."))
+            else:
+                self.after(0, lambda: messagebox.showinfo(
+                    "Intent Check",
+                    f"Router can be patched:\n{intent}\n\n"
+                    f"Click 'Apply Repeater Patch' to proceed."))
+
+        except Exception as exc:
+            self.after(0, lambda e=exc: self.log(f"Intent check error: {e}"))
+            self.after(0, lambda e=exc: messagebox.showerror("Intent check failed", str(e)))
+            self.after(0, lambda: self.intent_status.set("Intent: error"))
 
     # ------------------------------------------------------------------ apply patch
     def apply_patch_threaded(self):
@@ -309,8 +476,9 @@ class RepeaterTool(tk.Tk):
             "Confirm Repeater Patch",
             f"This will reconfigure the router at {router_ip}:\n"
             f"  Upstream SSID: {up_ssid}\n"
-            f"  Uplink: WPA2 AES client mode (MBSSIB idx 5)\n"
             f"  Disable 4-address WDS (a4_enable=0) + boot hook\n"
+            f"  Disable router DHCP server persistently (flash DHCP_MODE=0)\n"
+            f"  Uplink: WPA2 AES client mode (MBSSIB idx 5)\n"
             f"  Commit to flash\n\n"
             f"Your router's own Wi-Fi (idx 0) is left unchanged.\n"
             f"You may lose Wi-Fi briefly. Continue?",
@@ -324,6 +492,65 @@ class RepeaterTool(tk.Tk):
             args=(router_ip, user, password, src_ip, up_ssid, up_psk),
             daemon=True,
         ).start()
+
+    # ------------------------------------------------------------------ factory reset UI
+    def factory_reset_confirm(self):
+        ans = messagebox.askyesno(
+            "FACTORY RESET - WARNING",
+            "THIS WILL ERASE ALL SETTINGS ON THE ROUTER:\n"
+            "  Admin username/password\n"
+            "  Wi-Fi name and password\n"
+            "  Repeater patch (a4_enable, uplink, DHCP disable)\n"
+            "  DHCP server settings\n\n"
+            "The router will reboot to factory defaults.\n\n"
+            "Make sure you have physical access to the router.\n"
+            "Are you absolutely sure?",
+            icon=messagebox.WARNING,
+        )
+        if not ans:
+            return
+        # Second confirmation to prevent accidental clicks
+        ans2 = messagebox.askyesno(
+            "CONFIRM FACTORY RESET",
+            "Final confirmation: reset the router to factory defaults now?",
+            icon=messagebox.WARNING,
+        )
+        if not ans2:
+            return
+        self.btn_apply.state(["disabled"])
+        threading.Thread(target=self._run_factory_reset, daemon=True).start()
+
+    def _run_factory_reset(self):
+        router_ip = self.ent_router_ip.get().strip()
+        user = self.ent_user.get().strip()
+        password = self.ent_pass.get().strip()
+        src_ip = self.ent_src_ip.get().strip()
+
+        if not all([router_ip, user, password, src_ip]):
+            self.after(0, lambda: messagebox.showerror(
+                "Missing info", "Fill Router IP, Username, Password, and Source IP first."))
+            self.after(0, lambda: self.btn_apply.state(["!disabled"]))
+            return
+
+        try:
+            eng = RepeaterEngine(router_ip, user, password, src_ip, "", "", self.log)
+            eng.login()
+            eng.factory_reset()
+            self.after(0, lambda: self.log("FACTORY RESET DONE. Router rebooting to defaults."))
+            self.after(0, lambda: self.state_status.set("Status: reset pending"))
+            self.after(0, lambda: self.state_a4.set("a4_enable: --"))
+            self.after(0, lambda: self.state_uplink.set("Uplink: --"))
+            self.after(0, lambda: self.state_dhcp.set("DHCP: --"))
+            self.after(0, lambda: messagebox.showinfo(
+                "Factory Reset",
+                "Factory reset request sent.\n"
+                "The router will reboot to default settings.\n"
+                "You will need to re-login with default credentials."))
+        except Exception as exc:
+            self.after(0, lambda e=exc: self.log(f"Factory reset error: {e}"))
+            self.after(0, lambda e=exc: messagebox.showerror("Factory reset failed", str(e)))
+        finally:
+            self.after(0, lambda: self.btn_apply.state(["!disabled"]))
 
     def _run_patch(self, router_ip, user, password, src_ip, up_ssid, up_psk):
         try:
@@ -340,6 +567,7 @@ class RepeaterTool(tk.Tk):
                     "applied on this firmware. No settings were changed."
                 )
             eng.apply_a4_fix()
+            eng.disable_dhcp_server()
             eng.configure_uplink(up_ssid, up_psk)
             eng.persist_across_reboot()
             eng.commit()
@@ -349,6 +577,7 @@ class RepeaterTool(tk.Tk):
                 "Success",
                 "Repeater patch applied!\n\n"
                 f"Upstream SSID: {up_ssid}\n"
+                "Router DHCP server disabled (upstream router assigns IPs).\n"
                 "Your router's own Wi-Fi (index 0) is unchanged.\n\n"
                 "Reboot the router to make the fix permanent."))
         except Exception as exc:
@@ -499,11 +728,15 @@ class RepeaterEngine:
 
     # ---------------------------------------------------------------- read-only state check
     def check_state_readonly(self):
+        """Read current repeater state (read-only) and return a dict of raw outputs."""
         self.log("Reading current repeater state (read-only) ...")
-        self.inject("iwpriv wlan1-vxd get_mib a4_enable", "a4_enable")
-        self.inject("mib get WLAN1_MBSSIB_TBL.5.ssid", "uplink SSID idx5")
-        self.inject("mib get WLAN1_MBSSIB_TBL.5.wlanMode", "uplink wlanMode idx5")
-        self.inject("mib get WLAN1_MBSSIB_TBL.0.ssid", "local AP SSID idx0")
+        results = {}
+        results["a4_enable"] = self.inject("iwpriv wlan1-vxd get_mib a4_enable", "a4_enable")
+        results["uplink_ssid"] = self.inject("mib get WLAN1_MBSSIB_TBL.5.ssid", "uplink SSID idx5")
+        results["uplink_mode"] = self.inject("mib get WLAN1_MBSSIB_TBL.5.wlanMode", "uplink wlanMode idx5")
+        results["local_ssid"] = self.inject("mib get WLAN1_MBSSIB_TBL.0.ssid", "local AP SSID idx0")
+        results["dhcp_mode"] = self.inject("mib get DHCP_MODE", "DHCP mode")
+        return results
 
     # ---------------------------------------------------------------- injection gate
     def verify_injection(self):
@@ -536,6 +769,53 @@ class RepeaterEngine:
                 "a4_enable=0 did not verify (unexpected output: %r). Aborting." % (out[:120],)
             )
 
+    def disable_dhcp_server(self):
+        """Disable the router's built-in DHCP server persistently.
+
+        Tested approach:
+          flash set DHCP_MODE 0   # write to flash/env, survives reboot
+          killall udhcpd           # stop running DHCP daemon
+        Then verifies via read-only checks:
+          mib get DHCP_MODE  -> expects 0
+          cat /var/config/config.xml | grep DHCP_MODE  -> expects DHCP_MODE=0
+        """
+        self.log("Disabling router DHCP server (persistent) ...")
+        self.inject("flash set DHCP_MODE 0", "flash set DHCP_MODE 0")
+        out = self.inject("mib get DHCP_MODE", "verify DHCP_MODE")
+        dhcp_mode_off = ("DHCP_MODE=0" in out) or out.strip().endswith("=0") or out.strip() == "0"
+
+        # Kill the running DHCP daemon so it stops immediately
+        self.inject("killall udhcpd 2>/dev/null; echo udhcpd_stopped", "kill udhcpd")
+
+        # Verify persisted value in config.xml
+        xml_out = self.inject(
+            "cat /var/config/config.xml 2>/dev/null | grep DHCP_MODE",
+            "config.xml DHCP_MODE"
+        )
+        xml_ok = "DHCP_MODE=0" in xml_out
+
+        if dhcp_mode_off or xml_ok:
+            self.log("  DHCP server disabled persistently (DHCP_MODE=0)")
+        else:
+            self.log(f"  WARNING: DHCP disable may not have persisted. "
+                     f"mib get: {out[:100]}, config.xml: {xml_out[:100]}")
+
+    def enable_dhcp_server(self):
+        """Re-enable the router's DHCP server (restores normal gateway mode).
+
+        Sets DHCP_MODE=2 via flash (persists across reboot) and LAN_DHCP=1,
+        then verifies. Intended for testing / restoring the router.
+        """
+        self.log("Re-enabling router DHCP server (persistent) ...")
+        self.inject("flash set DHCP_MODE 2", "flash set DHCP_MODE 2")
+        self.inject("mib set LAN_DHCP 1", "set LAN_DHCP=1")
+        out = self.inject("mib get DHCP_MODE", "verify DHCP_MODE")
+        dhcp_mode_on = ("DHCP_MODE=2" in out) or out.strip().endswith("=2") or out.strip() == "2"
+        if dhcp_mode_on:
+            self.log("  DHCP server re-enabled (DHCP_MODE=2)")
+        else:
+            self.log(f"  WARNING: DHCP re-enable may not have taken. mib get: {out[:100]}")
+
     def configure_uplink(self, ssid, psk):
         self.log("Configuring client uplink (MBSSIB idx 5) to repeat upstream ...")
         # idx 5 = client uplink (wlanMode=1). WPA2 AES-only, matching proven config.
@@ -560,6 +840,65 @@ class RepeaterEngine:
         self.log("Committing settings to router flash ...")
         self.inject("mib commit cs", "mib commit cs")
         self.log("  Settings committed")
+
+    # ---------------------------------------------------------------- factory reset
+    @staticmethod
+    def _post_security_flag(input_str: str) -> str:
+        """Compute the 16-bit folded complement checksum used by postTableEncrypt.
+
+        Same algorithm as the router's common.js postTableEncrypt:
+        fold 32-bit chunks into 16-bit, one's complement.
+        """
+        csum = 0
+        i = 0
+        n = len(input_str)
+        while i < n:
+            if i + 4 > n:
+                if i < n:
+                    csum += ord(input_str[i]) << 24
+                if i + 1 < n:
+                    csum += ord(input_str[i + 1]) << 16
+                if i + 2 < n:
+                    csum += ord(input_str[i + 2]) << 8
+                break
+            csum += (
+                (ord(input_str[i]) << 24)
+                + (ord(input_str[i + 1]) << 16)
+                + (ord(input_str[i + 2]) << 8)
+                + ord(input_str[i + 3])
+            )
+            i += 4
+        csum = (csum & 0xFFFF) + (csum >> 16)
+        csum &= 0xFFFF
+        return str((~csum) & 0xFFFF)
+
+    def factory_reset(self):
+        """Reset the router to factory default settings.
+
+        POST /boaform/formSaveConfig with name="reset" (the saveconf.asp
+        factory reset form). Requires postSecurityFlag checksum.
+        WARNING: This wipes all settings including admin credentials,
+        Wi-Fi, DHCP, repeater patch. Router reboots to defaults.
+        """
+        self.log("Factory reset: resetting router to default settings ...")
+        body = urllib.parse.urlencode({
+            "reset": "Reset",
+            "submit-url": "/saveconf.asp",
+        })
+        # postSecurityFlag is checksum of "<body>&"
+        flag = self._post_security_flag(body + "&")
+        post_body = body + "&postSecurityFlag=" + flag
+        st, hd, data = self._raw_post(
+            "/boaform/admin/formSaveConfig",
+            post_body,
+            referer="/saveconf.asp",
+        )
+        txt = data.decode("utf-8", "replace")
+        self.log(f"  Factory reset HTTP {st}, len {len(txt)}")
+        if "reset" in txt.lower() or st == 200:
+            self.log("  Factory reset request sent - router will reboot to defaults.")
+        else:
+            self.log(f"  Factory reset response: {txt[:200]}")
 
 
 def main():
